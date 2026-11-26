@@ -73,6 +73,11 @@ def test_context_bindings_share_one_footer_entry() -> None:
     assert bindings["less_context"].show is False
 
 
+def test_theme_binding_hidden_from_footer() -> None:
+    bindings = {binding.action: binding for binding in DiffApp.BINDINGS}
+    assert bindings["cycle_theme"].show is False
+
+
 def test_chunk_bindings_share_one_footer_entry() -> None:
     bindings = {binding.action: binding for binding in DiffApp.BINDINGS}
     assert bindings["next_chunk"].key_display == "alt+n/p"
@@ -137,6 +142,78 @@ async def test_app_loads_file_comparison(repo: Path) -> None:
         assert app.title == "a.txt | b.txt"
         assert app.format_title(app.title, app.sub_title).plain == "a.txt | b.txt"
         assert app.query(DiffView)
+
+
+async def test_app_hides_sidebar_for_file_comparison(repo: Path) -> None:
+    write(repo, "a.txt", "one\n")
+    write(repo, "b.txt", "two\n")
+    git_repo = GitRepo(repo)
+    left = Target.file("a.txt")
+    right = Target.file("b.txt")
+    changes = git_repo.changes(left, right)
+
+    app = DiffApp(git_repo, changes, left, right)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        files = app.query_one(FileList)
+        assert files.has_class("-hidden")
+
+        await pilot.press("S")
+        await pilot.pause()
+        assert not files.has_class("-hidden")
+
+
+async def test_app_disables_commit_for_file_comparison(repo: Path) -> None:
+    write(repo, "a.txt", "one\n")
+    write(repo, "b.txt", "two\n")
+    git_repo = GitRepo(repo)
+    left = Target.file("a.txt")
+    right = Target.file("b.txt")
+    changes = git_repo.changes(left, right)
+
+    app = DiffApp(git_repo, changes, left, right)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        assert not any(active.binding.action == "commit" for active in app.active_bindings.values())
+        await pilot.press("c")
+        await pilot.pause()
+        assert not isinstance(app.screen, CommitScreen)
+
+
+async def test_app_hides_stage_for_file_comparison(repo: Path) -> None:
+    write(repo, "a.txt", "one\n")
+    write(repo, "b.txt", "two\n")
+    git_repo = GitRepo(repo)
+    left = Target.file("a.txt")
+    right = Target.file("b.txt")
+    changes = git_repo.changes(left, right)
+
+    app = DiffApp(git_repo, changes, left, right)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        assert not any(
+            active.binding.action == "stage_file" for active in app.active_bindings.values()
+        )
+        await pilot.press("s")
+        await pilot.pause()
+        assert git_repo.staged_paths() == set()
+
+
+async def test_app_hides_stage_for_commit_comparison(repo: Path) -> None:
+    first = GitRepo(repo).resolve("HEAD")
+    write(repo, "README.md", "second\n")
+    second = commit(repo, "second")
+    git_repo = GitRepo(repo)
+    left = Target.commit(first)
+    right = Target.commit(second)
+    changes = git_repo.changes(left, right)
+
+    app = DiffApp(git_repo, changes, left, right)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        assert not any(
+            active.binding.action == "stage_file" for active in app.active_bindings.values()
+        )
 
 
 async def test_app_loads_untracked_file(repo: Path) -> None:
@@ -393,16 +470,19 @@ async def test_app_toggles_split(repo: Path) -> None:
         assert app.split is False
 
 
-async def test_app_toggles_annotations(repo: Path) -> None:
+async def test_app_cycles_theme_even_though_hidden_from_footer(repo: Path) -> None:
     git_repo, changes, left, right = _make_changes(repo)
 
     app = DiffApp(git_repo, changes, left, right)
     async with app.run_test() as pilot:
         await pilot.pause()
-        assert app.annotations is True
-        await pilot.press("A")
+        original = app.theme
+        assert any(
+            active.binding.action == "cycle_theme" for active in app.active_bindings.values()
+        )
+        await pilot.press("t")
         await pilot.pause()
-        assert app.annotations is False
+        assert app.theme != original
 
 
 async def test_app_toggles_whitespace(repo: Path) -> None:

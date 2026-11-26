@@ -60,7 +60,6 @@ class DiffApp(App[None]):
     BINDINGS: ClassVar[list[Binding]] = [
         Binding("q", "quit", "Quit"),
         Binding("space", "toggle_split", "Split"),
-        Binding("A", "toggle_annotations", "Annotations"),
         Binding("w", "toggle_whitespace", "Whitespace"),
         Binding("r", "toggle_wrap", "Wrap"),
         Binding("n", "next_file", "Next"),
@@ -70,7 +69,7 @@ class DiffApp(App[None]):
         Binding("s", "stage_file", "Stage"),
         Binding("S", "toggle_sidebar", "Sidebar"),
         Binding("c", "commit", "Commit"),
-        Binding("t", "cycle_theme", "Theme"),
+        Binding("t", "cycle_theme", "Theme", show=False),
         Binding("j", "scroll_diff_down", "Scroll down"),
         Binding("k", "scroll_diff_up", "Scroll up"),
         Binding("=", "more_context", "Context", key_display="=/-"),
@@ -81,7 +80,6 @@ class DiffApp(App[None]):
     ]
 
     split = var(True)
-    annotations = var(True)
     wrap = var(False)
     ignore_whitespace = var(False)
     context = var(3)
@@ -113,16 +111,25 @@ class DiffApp(App[None]):
         self._left_is_head = self._is_head(left)
         self._staged_paths = self._load_staged_paths()
 
+    def _is_file_comparison(self) -> bool:
+        """Whether a single pair of files is being compared."""
+        return self.left.kind is TargetKind.FILE and self.right.kind is TargetKind.FILE
+
     def compose(self) -> ComposeResult:
         yield widgets.Header(show_clock=False)
         with containers.Horizontal(id="body"):
-            yield FileList(self.changes, staged=self._staged_paths, id="files")
+            yield FileList(
+                self.changes,
+                staged=self._staged_paths,
+                id="files",
+                classes="-hidden" if self._is_file_comparison() else None,
+            )
             yield containers.VerticalScroll(id="diff-container")
         yield widgets.Footer()
 
     def on_mount(self) -> None:
-        files = self.query_one(FileList)
-        files.focus()
+        if not self._is_file_comparison():
+            self.query_one(FileList).focus()
         if self.changes:
             self.run_worker(self._show_change(self.changes[0]), exclusive=True)
 
@@ -149,11 +156,15 @@ class DiffApp(App[None]):
             and self.repo.is_repo()
         )
 
-    def _can_stage(self) -> bool:
-        return self.repo.is_repo() and self.right.kind in (
+    def _is_git_changes_view(self) -> bool:
+        """Whether the right side can be modified by staging."""
+        return self.left.kind is not TargetKind.FILE and self.right.kind in (
             TargetKind.WORKTREE,
             TargetKind.INDEX,
         )
+
+    def _can_stage(self) -> bool:
+        return self._is_git_changes_view() and self.repo.is_repo()
 
     def _current_item(self) -> FileItem | None:
         item = self.query_one(FileList).highlighted_child
@@ -185,6 +196,14 @@ class DiffApp(App[None]):
         self.notify(f"{'Staged' if staged else 'Unstaged'} {item.change.display_path}")
         if staged:
             self.action_next_file()
+
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        """Hide actions that do not apply to the current view."""
+        if action == "commit":
+            return not self._is_file_comparison()
+        if action == "stage_file":
+            return self._is_git_changes_view()
+        return True
 
     def action_commit(self) -> None:
         if not self._can_modify_index():
@@ -306,7 +325,6 @@ class DiffApp(App[None]):
 
         view.data_bind(
             DiffApp.split,
-            DiffApp.annotations,
             DiffApp.wrap,
             DiffApp.context,
             DiffApp.ignore_whitespace,
@@ -355,10 +373,6 @@ class DiffApp(App[None]):
 
     def action_toggle_split(self) -> None:
         self.split = not self.split
-        self._chunk_index = -1
-
-    def action_toggle_annotations(self) -> None:
-        self.annotations = not self.annotations
         self._chunk_index = -1
 
     def action_toggle_whitespace(self) -> None:

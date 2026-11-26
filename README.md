@@ -107,7 +107,6 @@ opens blank immediately.
 | `j` / `k`        | Scroll the diff down / up (two lines)           |
 | `PageUp`/`PageDown` | Page the diff up / down                      |
 | `space`          | Toggle split / unified view                     |
-| `A`              | Toggle +/- annotations                          |
 | `w`              | Toggle whitespace differences                   |
 | `r`              | Toggle word wrap                                |
 | `=` / `-`        | Show more / fewer context lines                 |
