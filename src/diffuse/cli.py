@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -14,7 +15,8 @@ from click.shell_completion import get_completion_class
 
 from diffuse import __version__
 from diffuse.app import ALL_CONTEXT, DiffApp
-from diffuse.gitrepo import GitError, GitRepo, Target
+from diffuse.gitrepo import GitError, GitRepo, Target, TargetKind
+from diffuse.model import AskOptions, AskPanel
 
 DESCRIPTION = "A terminal UI replacement for `git diff`."
 
@@ -25,9 +27,19 @@ examples:
   diffuse 1a2b3c4                a commit hash vs the working tree
   diffuse main feature           two commits
   diffuse file1 file2            compare two existing files
+  diffuse --ask JSON file1 file2 ask which way to sync two files
   diffuse -c 5 file1 file2       compare two files with 5 lines of context
   diffuse HEAD~1 HEAD -- src/    two commits, limited to a path
   diffuse HEAD -- a.py b.py      limit HEAD's diff to these pathspecs
+
+\b
+  ask mode:
+    diffuse --ask '{
+      "panels": [
+        {"label": "Host", "button_text": "To store -->", "return_value": "to_store"},
+        {"label": "Store", "button_text": "<-- To host", "return_value": "to_host"}
+      ]
+    }' file1 file2
 """
 
 COMPLETE_VAR = "_DIFFUSE_COMPLETE"
@@ -43,6 +55,7 @@ class Options:
     staged: bool = False
     find_renames: bool = True
     context: int = 3
+    ask: AskOptions | None = None
 
 
 def _is_file_pair(args: list[str]) -> bool:
@@ -54,6 +67,52 @@ def _is_file_pair(args: list[str]) -> bool:
     )
 
 
+_ASK_KEYS = {"panels"}
+_ASK_PANEL_KEYS = {"label", "button_text", "return_value"}
+
+
+def _parse_ask(value: str) -> AskOptions:
+    """Parse the JSON prompt used by app-to-app ask mode."""
+    try:
+        data = json.loads(value)
+    except json.JSONDecodeError as error:
+        raise click.BadParameter(f"invalid JSON: {error.msg}", param_hint="--ask") from None
+
+    if not isinstance(data, dict):
+        raise click.BadParameter("expected a JSON object", param_hint="--ask")
+    if unknown := set(data) - _ASK_KEYS:
+        raise click.BadParameter(
+            f"unknown key(s): {', '.join(sorted(unknown))}", param_hint="--ask"
+        )
+
+    panels = data.get("panels")
+    if not isinstance(panels, list) or len(panels) != 2:
+        raise click.BadParameter("expected exactly two panels", param_hint="--ask")
+
+    parsed: list[AskPanel] = []
+    for index, panel in enumerate(panels):
+        if not isinstance(panel, dict):
+            raise click.BadParameter(f"panel {index} must be an object", param_hint="--ask")
+        if unknown := set(panel) - _ASK_PANEL_KEYS:
+            raise click.BadParameter(
+                f"panel {index} has unknown key(s): {', '.join(sorted(unknown))}",
+                param_hint="--ask",
+            )
+
+        values: list[str] = []
+        for key in ("label", "button_text", "return_value"):
+            item = panel.get(key)
+            if not isinstance(item, str) or not item:
+                raise click.BadParameter(
+                    f"panel {index} needs a non-empty string '{key}'",
+                    param_hint="--ask",
+                )
+            values.append(item)
+        parsed.append(AskPanel(*values))
+
+    return AskOptions(panels=(parsed[0], parsed[1]))
+
+
 def _make_options(
     revs: list[str],
     paths: list[str],
@@ -61,12 +120,17 @@ def _make_options(
     staged: bool,
     find_renames: bool,
     context: int,
+    ask_json: str | None = None,
 ) -> Options:
     """Build options, treating two existing files as a file pair."""
     files: list[str] = []
     if _is_file_pair(revs):
         files = revs
         revs = []
+
+    ask = _parse_ask(ask_json) if ask_json is not None else None
+    if ask is not None and not files:
+        raise click.UsageError("--ask requires exactly two existing files")
 
     return Options(
         revs=revs,
@@ -75,6 +139,7 @@ def _make_options(
         staged=staged,
         find_renames=find_renames,
         context=context,
+        ask=ask,
     )
 
 
@@ -183,6 +248,12 @@ def _check_revs(revs: list[str]) -> None:
     help="write the bash completion script and exit",
 )
 @click.option(
+    "--ask",
+    "ask_json",
+    metavar="JSON",
+    help="enable ask mode with a JSON prompt; requires two file paths",
+)
+@click.option(
     "--staged",
     "--cached",
     "staged",
@@ -212,6 +283,7 @@ def cli(
     staged: bool,
     context: int,
     find_renames: bool,
+    ask_json: str | None,
 ) -> int:
     """A terminal UI replacement for `git diff`."""
     paths: list[str] = ctx.obj if isinstance(ctx.obj, list) else []
@@ -222,6 +294,7 @@ def cli(
             staged=staged,
             find_renames=find_renames,
             context=context,
+            ask_json=ask_json,
         )
     )
 
@@ -238,6 +311,7 @@ def parse_args(argv: list[str]) -> Options:
         staged=ctx.params["staged"],
         find_renames=ctx.params["find_renames"],
         context=ctx.params["context"],
+        ask_json=ctx.params["ask_json"],
     )
 
 
@@ -328,11 +402,17 @@ def run(options: Options) -> int:
         click.echo(f"diffuse: {error}", err=True)
         return 128
 
+    if options.ask is not None and not (
+        left.kind is TargetKind.FILE and right.kind is TargetKind.FILE
+    ):
+        click.echo("diffuse: --ask requires two files", err=True)
+        return 2
+
     if not changes:
         click.echo("diffuse: no changes", err=True)
         return 0
 
-    DiffApp(
+    result = DiffApp(
         repo,
         changes,
         left,
@@ -340,13 +420,20 @@ def run(options: Options) -> int:
         options.context,
         paths=options.paths,
         find_renames=options.find_renames,
+        ask=options.ask,
     ).run()
+    if result is not None:
+        click.echo(result)
     return 0
 
 
 def _wants_click(args: list[str]) -> bool:
     """Whether non-interactive args should be handled by click."""
     return any(arg in ("-h", "--help", "--version", "--completions") for arg in args)
+
+
+def _has_ask_flag(args: list[str]) -> bool:
+    return any(arg == "--ask" or arg.startswith("--ask=") for arg in args)
 
 
 def _invoke_click(args: list[str], paths: list[str] | None = None) -> int:
@@ -360,6 +447,14 @@ def _invoke_click(args: list[str], paths: list[str] | None = None) -> int:
     return result if isinstance(result, int) else 0
 
 
+def _invoke_click_checked(args: list[str], paths: list[str] | None = None) -> int:
+    try:
+        return _invoke_click(args, paths)
+    except click.UsageError as error:
+        click.echo(f"diffuse: {error.format_message()}", err=True)
+        return 2
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     main_args, paths = _split_paths(argv)
@@ -367,16 +462,20 @@ def main(argv: list[str] | None = None) -> int:
     if COMPLETE_VAR in os.environ:
         return _invoke_click(argv)
 
+    if _wants_click(main_args):
+        return _invoke_click(main_args)
+
+    if _has_ask_flag(main_args):
+        # The UI is drawn on stderr, so stdout remains free for the result.
+        if not (sys.stdin.isatty() and sys.stderr.isatty()):
+            click.echo("diffuse: --ask requires an interactive terminal", err=True)
+            return 2
+        return _invoke_click_checked(main_args, paths)
+
     if not (sys.stdout.isatty() and sys.stdin.isatty()):
-        if _wants_click(main_args):
-            return _invoke_click(main_args)
         return _passthrough(argv)
 
-    try:
-        return _invoke_click(main_args, paths)
-    except click.UsageError as error:
-        click.echo(f"diffuse: {error.format_message()}", err=True)
-        return 2
+    return _invoke_click_checked(main_args, paths)
 
 
 if __name__ == "__main__":  # pragma: no cover

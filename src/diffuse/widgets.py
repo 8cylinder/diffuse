@@ -7,12 +7,14 @@ from math import ceil
 
 from rich.text import Text
 from textual import containers
+from textual.app import ComposeResult
+from textual.message import Message
 from textual.reactive import reactive
 from textual.widget import Widget
-from textual.widgets import Label, ListItem, ListView
+from textual.widgets import Button, Label, ListItem, ListView, Static
 from textual_diff_view import DiffView
 
-from diffuse.model import ChangeStatus, FileChange
+from diffuse.model import AskOptions, ChangeStatus, FileChange
 
 ALL_CONTEXT = 1 << 30
 
@@ -78,6 +80,100 @@ class FileList(ListView):
             self.append(FileItem(change, staged=change_is_staged(change, self.staged_paths)))
 
 
+class AskHeader(Widget):
+    """Ask which direction to sync, above a file comparison."""
+
+    DEFAULT_CSS = """
+    AskHeader {
+        height: auto;
+        margin-top: 1;
+        border-bottom: dashed $foreground 20%;
+    }
+
+    AskHeader .ask-split,
+    AskHeader .ask-row {
+        width: 1fr;
+        height: 1;
+        layout: horizontal;
+    }
+
+    AskHeader .ask-rows {
+        width: 1fr;
+        height: auto;
+    }
+
+    AskHeader .ask-cell {
+        width: 1fr;
+        height: 1;
+        layout: horizontal;
+    }
+
+    AskHeader .ask-label {
+        width: auto;
+        height: 1;
+        padding: 0 2 0 0;
+        content-align: left middle;
+    }
+
+    AskHeader Button {
+        width: auto;
+        min-width: 0;
+        height: 1;
+        padding: 0 1;
+        border: none !important;
+    }
+    """
+
+    split: reactive[bool] = reactive(True, recompose=True)
+
+    class Selected(Message):
+        """Posted when one of the ask buttons is pressed."""
+
+        def __init__(self, value: str) -> None:
+            super().__init__()
+            self.value = value
+
+    def __init__(
+        self,
+        ask: AskOptions,
+        *,
+        name: str | None = None,
+        id: str | None = None,
+        classes: str | None = None,
+    ) -> None:
+        super().__init__(name=name, id=id, classes=classes)
+        self.ask = ask
+
+    def compose(self) -> ComposeResult:
+        if self.split:
+            with containers.Horizontal(classes="ask-split"):
+                for index in range(2):
+                    with containers.Horizontal(classes="ask-cell"):
+                        yield from self._panel(index)
+        else:
+            with containers.Vertical(classes="ask-rows"):
+                for index in range(2):
+                    with containers.Horizontal(classes="ask-row"):
+                        yield from self._panel(index)
+
+    def _panel(self, index: int) -> ComposeResult:
+        panel = self.ask.panels[index]
+        yield Label(panel.label, classes="ask-label", markup=False)
+        yield Button(
+            panel.button_text,
+            id=f"ask-{index}",
+            variant="primary",
+            compact=True,
+        )
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id is None or not event.button.id.startswith("ask-"):
+            return
+        event.stop()
+        index = int(event.button.id.removeprefix("ask-"))
+        self.post_message(self.Selected(self.ask.panels[index].return_value))
+
+
 class ContextDiffView(DiffView):
     """A :class:`DiffView` with a configurable number of context lines."""
 
@@ -99,6 +195,7 @@ class ContextDiffView(DiffView):
         annotations: bool = False,
         auto_split: bool = False,
         wrap: bool = False,
+        show_title: bool = True,
         name: str | None = None,
         id: str | None = None,
         classes: str | None = None,
@@ -116,9 +213,18 @@ class ContextDiffView(DiffView):
             id=id,
             classes=classes,
         )
+        self.show_title = show_title
         self._last_finite_context = context if context < ALL_CONTEXT else 3
         self.context = context
         self.ignore_whitespace = ignore_whitespace
+
+    def compose(self) -> ComposeResult:
+        if self.show_title:
+            yield Static(self.get_title(), classes="title")
+        if self.split:
+            yield from self.compose_split()
+        else:
+            yield from self.compose_unified()
 
     def watch_context(self, context: int) -> None:
         if context < ALL_CONTEXT:

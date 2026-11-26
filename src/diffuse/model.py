@@ -34,6 +34,22 @@ class ChangeStatus(StrEnum):
 
 
 @dataclass(frozen=True, slots=True)
+class AskPanel:
+    """One side of an ask-mode prompt."""
+
+    label: str
+    button_text: str
+    return_value: str
+
+
+@dataclass(frozen=True, slots=True)
+class AskOptions:
+    """Configuration for asking which direction to sync two files."""
+
+    panels: tuple[AskPanel, AskPanel]
+
+
+@dataclass(frozen=True, slots=True)
 class FileChange:
     """A single file entry in a diff.
 

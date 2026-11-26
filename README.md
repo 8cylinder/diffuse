@@ -37,6 +37,7 @@ diffuse HEAD                   # HEAD vs working tree
 diffuse 1a2b3c4                # a commit hash vs working tree
 diffuse main feature           # two commits
 diffuse file1 file2            # compare two files on disk
+diffuse --ask JSON a b         # ask which way to sync two files
 diffuse --staged               # index vs HEAD
 diffuse HEAD~1 HEAD -- src/    # limit to a pathspec
 diffuse -- a.py b.py           # limit the diff to specific pathspecs
@@ -63,6 +64,7 @@ or `local | 1a2b3c4`.
 | `-c N`, `--context N`     | Show `N` context lines around each change (`a` = all)|
 | `-M`, `--find-renames`    | Detect renames (default)                             |
 | `--no-renames`            | Disable rename detection                             |
+| `--ask JSON`              | Ask which way to sync two files (app integration)    |
 | `--completions`           | Write the bash completion script and exit            |
 | `-h`, `--help`            | Print help and the examples                          |
 | `--version`               | Print the version                                    |
@@ -72,7 +74,30 @@ version is read from the package metadata generated from `pyproject.toml`.
 
 When stdout is not a terminal (a pipe or redirect), `diffuse` delegates to
 `git diff` so it stays scriptable (a `-c`/`--context` value is translated to
-`--unified`). Untracked files are only shown by the interactive viewer.
+`--unified`). Untracked files are only shown by the interactive viewer. Ask mode
+is the exception: it runs the interactive viewer as long as stdin and stderr are
+terminals, which lets a parent process capture the result from stdout.
+
+### Ask mode
+
+`--ask` is an integration hook for parent applications rather than a normal
+interactive option. It must be used when comparing exactly two files and takes a
+JSON object describing the two panels:
+
+```sh
+diffuse --ask '{
+  "panels": [
+    {"label": "Host", "button_text": "To store -->", "return_value": "to_store"},
+    {"label": "Store", "button_text": "<-- To host", "return_value": "to_host"}
+  ]
+}' path/to/file/a path/to/file/b
+```
+
+The panel labels and buttons replace the diff's file header. The first panel is
+the left side in split view (or the first row in unified view); the second is the
+right side. Clicking a button exits immediately and prints its `return_value` to
+stdout. The TUI itself is drawn on stderr, so a parent process can capture
+stdout. Quitting without choosing prints nothing and exits with status 0.
 
 ### Shell completion
 

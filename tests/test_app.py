@@ -4,14 +4,14 @@ from pathlib import Path
 
 import pytest
 from textual import containers
-from textual.widgets import TextArea
+from textual.widgets import Button, Label, TextArea
 from textual_diff_view import DiffView
 
 from diffuse.app import ALL_CONTEXT, DiffApp
 from diffuse.commit import CommitScreen
 from diffuse.gitrepo import GitRepo, Target
-from diffuse.model import ChangeStatus, FileChange
-from diffuse.widgets import ContextDiffView, FileItem, FileList, format_change
+from diffuse.model import AskOptions, AskPanel, ChangeStatus, FileChange
+from diffuse.widgets import AskHeader, ContextDiffView, FileItem, FileList, format_change
 
 from .conftest import commit, git, write
 
@@ -59,6 +59,26 @@ def _make_two_chunks(
     git_repo = GitRepo(repo)
     left = Target.commit("HEAD")
     right = Target.worktree()
+    return git_repo, git_repo.changes(left, right), left, right
+
+
+def _ask_options() -> AskOptions:
+    return AskOptions(
+        panels=(
+            AskPanel("Host", "To store -->", "to_store"),
+            AskPanel("Store", "<-- To host", "to_host"),
+        )
+    )
+
+
+def _file_pair(
+    repo: Path,
+) -> tuple[GitRepo, list[FileChange], Target, Target]:
+    write(repo, "a.txt", "one\n")
+    write(repo, "b.txt", "two\n")
+    git_repo = GitRepo(repo)
+    left = Target.file("a.txt")
+    right = Target.file("b.txt")
     return git_repo, git_repo.changes(left, right), left, right
 
 
@@ -142,6 +162,78 @@ async def test_app_loads_file_comparison(repo: Path) -> None:
         assert app.title == "a.txt | b.txt"
         assert app.format_title(app.title, app.sub_title).plain == "a.txt | b.txt"
         assert app.query(DiffView)
+
+
+async def test_app_shows_ask_header_in_split_view(repo: Path) -> None:
+    git_repo, changes, left, right = _file_pair(repo)
+    app = DiffApp(git_repo, changes, left, right, ask=_ask_options())
+
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        header = app.query_one(AskHeader)
+        assert header.split is True
+        assert len(header.query(".ask-cell")) == 2
+        assert [str(label.content) for label in header.query(Label)] == ["Host", "Store"]
+        buttons = list(header.query(Button))
+        assert [str(button.label) for button in buttons] == [
+            "To store -->",
+            "<-- To host",
+        ]
+        assert all(button.variant == "primary" for button in buttons)
+        assert not list(app.query(".title"))
+
+
+async def test_app_stacks_ask_header_in_unified_view(repo: Path) -> None:
+    git_repo, changes, left, right = _file_pair(repo)
+    app = DiffApp(git_repo, changes, left, right, ask=_ask_options())
+
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await pilot.press("space")
+        await pilot.pause()
+        header = app.query_one(AskHeader)
+        assert header.split is False
+        rows = list(header.query(".ask-row"))
+        assert len(rows) == 2
+        assert all(row.region.height == 1 for row in rows)
+        assert header.region.height == 3
+        assert not list(header.query(".ask-cell"))
+
+
+@pytest.mark.parametrize(("index", "value"), [(0, "to_store"), (1, "to_host")])
+async def test_app_ask_button_exits_with_return_value(repo: Path, index: int, value: str) -> None:
+    git_repo, changes, left, right = _file_pair(repo)
+    app = DiffApp(git_repo, changes, left, right, ask=_ask_options())
+
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await pilot.click(f"#ask-{index}")
+        assert app.return_value == value
+
+
+async def test_app_shows_ask_header_for_binary_comparison(repo: Path) -> None:
+    (repo / "a.bin").write_bytes(b"\x00\x01")
+    (repo / "b.bin").write_bytes(b"\x00\x02")
+    git_repo = GitRepo(repo)
+    left = Target.file("a.bin")
+    right = Target.file("b.bin")
+    changes = git_repo.changes(left, right)
+    app = DiffApp(git_repo, changes, left, right, ask=_ask_options())
+
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        assert app.query_one(AskHeader)
+        assert list(app.query(".placeholder"))
+
+
+async def test_app_has_no_ask_header_without_ask(repo: Path) -> None:
+    git_repo, changes, left, right = _make_changes(repo)
+
+    app = DiffApp(git_repo, changes, left, right)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        assert not list(app.query(AskHeader))
+        assert list(app.query(".title"))
 
 
 async def test_app_hides_sidebar_for_file_comparison(repo: Path) -> None:

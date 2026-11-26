@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import click
@@ -8,9 +9,37 @@ import pytest
 from diffuse import __version__
 from diffuse.cli import ALL_CONTEXT, Options, main, parse_args, resolve_targets, run
 from diffuse.gitrepo import GitRepo, Target, TargetKind
-from diffuse.model import FileChange
+from diffuse.model import AskOptions, AskPanel, FileChange
 
 from .conftest import commit, git, write
+
+
+def _ask_options() -> AskOptions:
+    return AskOptions(
+        panels=(
+            AskPanel("Host", "To store -->", "to_store"),
+            AskPanel("Store", "<-- To host", "to_host"),
+        )
+    )
+
+
+def _ask_json() -> str:
+    return json.dumps(
+        {
+            "panels": [
+                {
+                    "label": "Host",
+                    "button_text": "To store -->",
+                    "return_value": "to_store",
+                },
+                {
+                    "label": "Store",
+                    "button_text": "<-- To host",
+                    "return_value": "to_host",
+                },
+            ]
+        }
+    )
 
 
 def test_defaults() -> None:
@@ -75,6 +104,83 @@ def test_two_revisions_are_not_files(repo: Path, monkeypatch: pytest.MonkeyPatch
     options = parse_args(["main", "feature"])
     assert options.files == []
     assert options.revs == ["main", "feature"]
+
+
+def test_ask_options_are_parsed(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    write(repo, "a.txt", "one\n")
+    write(repo, "b.txt", "two\n")
+    monkeypatch.chdir(repo)
+
+    options = parse_args(["--ask", _ask_json(), "a.txt", "b.txt"])
+
+    assert options.files == ["a.txt", "b.txt"]
+    assert options.ask == _ask_options()
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "not json",
+        "[]",
+        json.dumps({"panels": []}),
+        json.dumps({"panels": [{"label": "only one"}]}),
+        json.dumps({"panels": [], "extra": True}),
+        json.dumps(
+            {
+                "panels": [
+                    {
+                        "label": "Host",
+                        "button_text": "To store -->",
+                        "return_value": "to_store",
+                        "extra": True,
+                    },
+                    {
+                        "label": "Store",
+                        "button_text": "<-- To host",
+                        "return_value": "to_host",
+                    },
+                ]
+            }
+        ),
+        json.dumps(
+            {
+                "panels": [
+                    {"label": "", "button_text": "a", "return_value": "b"},
+                    {"label": "c", "button_text": "d", "return_value": "e"},
+                ]
+            }
+        ),
+        json.dumps(
+            {
+                "panels": [
+                    {"label": "a", "button_text": "b"},
+                    {"label": "c", "button_text": "d", "return_value": "e"},
+                ]
+            }
+        ),
+    ],
+)
+def test_ask_rejects_invalid_json(repo: Path, monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    write(repo, "a.txt", "one\n")
+    write(repo, "b.txt", "two\n")
+    monkeypatch.chdir(repo)
+
+    with pytest.raises(click.UsageError):
+        parse_args(["--ask", value, "a.txt", "b.txt"])
+
+
+def test_ask_requires_two_files(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(repo)
+
+    with pytest.raises(click.UsageError):
+        parse_args(["--ask", _ask_json()])
+
+
+def test_ask_rejects_git_revisions(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(repo)
+
+    with pytest.raises(click.UsageError):
+        parse_args(["--ask", _ask_json(), "HEAD", "HEAD~1"])
 
 
 def _capture_tty_options(
@@ -154,6 +260,77 @@ def test_run_compares_file_pair_outside_repo(
     assert len(changes) == 1
 
 
+def test_run_prints_ask_result(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    first = tmp_path / "a.txt"
+    second = tmp_path / "b.txt"
+    first.write_text("one\n", encoding="utf-8")
+    second.write_text("two\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+
+    captured: dict[str, object] = {}
+
+    class FakeApp:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            captured.update(kwargs)
+
+        def run(self) -> str:
+            return "to_store"
+
+    monkeypatch.setattr("diffuse.cli.DiffApp", FakeApp)
+
+    ask = _ask_options()
+    assert run(Options(files=[str(first), str(second)], ask=ask)) == 0
+    assert capsys.readouterr().out == "to_store\n"
+    assert captured["ask"] == ask
+
+
+def test_main_ask_runs_when_stdout_is_not_a_tty(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = tmp_path / "a.txt"
+    second = tmp_path / "b.txt"
+    first.write_text("one\n", encoding="utf-8")
+    second.write_text("two\n", encoding="utf-8")
+
+    captured: list[Options] = []
+
+    def fake_run(options: Options) -> int:
+        captured.append(options)
+        return 0
+
+    monkeypatch.setattr("diffuse.cli.sys.stdout.isatty", lambda: False)
+    monkeypatch.setattr("diffuse.cli.sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr("diffuse.cli.sys.stderr.isatty", lambda: True)
+    monkeypatch.setattr("diffuse.cli.run", fake_run)
+
+    assert main(["--ask", _ask_json(), str(first), str(second)]) == 0
+    (options,) = captured
+    assert options.ask == _ask_options()
+
+
+@pytest.mark.parametrize(("stdin_tty", "stderr_tty"), [(False, True), (True, False)])
+def test_main_ask_requires_an_interactive_terminal(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    stdin_tty: bool,
+    stderr_tty: bool,
+) -> None:
+    called: list[Options] = []
+
+    monkeypatch.setattr("diffuse.cli.sys.stdout.isatty", lambda: False)
+    monkeypatch.setattr("diffuse.cli.sys.stdin.isatty", lambda: stdin_tty)
+    monkeypatch.setattr("diffuse.cli.sys.stderr.isatty", lambda: stderr_tty)
+    monkeypatch.setattr("diffuse.cli.run", lambda options: called.append(options) or 0)
+
+    assert main(["--ask", _ask_json(), "a", "b"]) == 2
+    assert called == []
+    assert "requires an interactive terminal" in capsys.readouterr().err
+
+
 def test_resolve_default_is_index_worktree(repo: Path) -> None:
     left, right = resolve_targets(GitRepo(repo), parse_args([]))
     assert left.kind is TargetKind.INDEX
@@ -225,6 +402,10 @@ def test_help_is_handled_without_tty(
     assert "plus untracked files" in out
     assert "diffuse HEAD -- a.py b.py" in out
     assert "pathspecs" in out
+    assert '"panels"' in out
+    assert '"button_text": "To store -->"' in out
+    assert '"return_value": "to_store"' in out
+    assert "}' file1 file2" in out
 
 
 def test_short_help_flag(

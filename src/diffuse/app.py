@@ -14,9 +14,10 @@ from textual_diff_view import LoadError
 
 from diffuse.commit import CommitScreen
 from diffuse.gitrepo import GitError, GitRepo, Target, TargetKind, is_binary
-from diffuse.model import FileChange
+from diffuse.model import AskOptions, FileChange
 from diffuse.widgets import (
     ALL_CONTEXT,
+    AskHeader,
     ContextDiffView,
     FileItem,
     FileList,
@@ -24,7 +25,7 @@ from diffuse.widgets import (
 )
 
 
-class DiffApp(App[None]):
+class DiffApp(App[str | None]):
     """Browse a repository diff one file at a time."""
 
     CSS = """
@@ -94,12 +95,14 @@ class DiffApp(App[None]):
         *,
         paths: list[str] | None = None,
         find_renames: bool = True,
+        ask: AskOptions | None = None,
     ) -> None:
         super().__init__()
         self.repo = repo
         self.changes = changes
         self.left = left
         self.right = right
+        self.ask = ask
         self.paths = list(paths or [])
         self.find_renames = find_renames
         self.context = context
@@ -205,6 +208,9 @@ class DiffApp(App[None]):
             return self._is_git_changes_view()
         return True
 
+    def on_ask_header_selected(self, event: AskHeader.Selected) -> None:
+        self.exit(event.value)
+
     def action_commit(self) -> None:
         if not self._can_modify_index():
             self.notify("Commit is only available in git views", severity="warning")
@@ -304,6 +310,10 @@ class DiffApp(App[None]):
 
         await container.remove_children()
 
+        ask = self.ask if self._is_file_comparison() else None
+        if ask is not None:
+            await container.mount(AskHeader(ask).data_bind(DiffApp.split))
+
         if is_binary(old_bytes) or is_binary(new_bytes):
             await container.mount(widgets.Static("Binary file not shown.", classes="placeholder"))
             return
@@ -318,6 +328,7 @@ class DiffApp(App[None]):
                 new_bytes.decode("utf-8", "replace"),
                 context=self.context,
                 ignore_whitespace=self.ignore_whitespace,
+                show_title=ask is None,
             )
         except LoadError as error:  # pragma: no cover - defensive
             await container.mount(widgets.Static(str(error), classes="placeholder"))
