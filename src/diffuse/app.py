@@ -332,9 +332,13 @@ class DiffApp(App[None]):
         return change.display_path
 
     def _subtitle(self, left: Target, right: Target) -> str:
-        """Describe the two sides, e.g. ``local | HEAD``."""
+        """Describe the two sides, e.g. ``local | HEAD``.
+
+        Direct file comparisons put both paths in the title, so there is no
+        separate pair of sides to describe in the subtitle.
+        """
         if left.kind is TargetKind.FILE and right.kind is TargetKind.FILE:
-            return f"{left.label} | {right.label}"
+            return ""
         if left.kind is TargetKind.COMMIT and right.kind is TargetKind.COMMIT:
             return f"{self._commit_label(left)} | {self._commit_label(right)}"
         base = self._commit_label(left) if left.kind is TargetKind.COMMIT else "HEAD"

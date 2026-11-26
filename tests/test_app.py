@@ -114,13 +114,13 @@ def test_subtitle_local_vs_short_hash(repo: Path) -> None:
     assert app.sub_title == f"local | {first[:7]}"
 
 
-def test_subtitle_for_file_comparison(repo: Path) -> None:
+def test_file_comparison_does_not_repeat_files_in_subtitle(repo: Path) -> None:
     write(repo, "a.txt", "one\n")
     write(repo, "b.txt", "two\n")
     git_repo = GitRepo(repo)
 
     app = DiffApp(git_repo, [], Target.file("a.txt"), Target.file("b.txt"))
-    assert app.sub_title == "a.txt | b.txt"
+    assert app.sub_title == ""
 
 
 async def test_app_loads_file_comparison(repo: Path) -> None:
@@ -135,6 +135,7 @@ async def test_app_loads_file_comparison(repo: Path) -> None:
     async with app.run_test() as pilot:
         await pilot.pause()
         assert app.title == "a.txt | b.txt"
+        assert app.format_title(app.title, app.sub_title).plain == "a.txt | b.txt"
         assert app.query(DiffView)
 
 
