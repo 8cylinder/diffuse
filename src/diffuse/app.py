@@ -196,7 +196,6 @@ class DiffApp(App[str | None]):
 
         staged = not item.staged
         item.set_staged(staged)
-        self.notify(f"{'Staged' if staged else 'Unstaged'} {item.change.display_path}")
         if staged:
             self.action_next_file()
 
