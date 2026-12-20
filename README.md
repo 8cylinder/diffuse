@@ -102,13 +102,17 @@ stdout. Quitting without choosing prints nothing and exits with status 0.
 ### Shell completion
 
 ```sh
-diffuse --completions
+make install-completions
 ```
 
-This writes a bash completion script to
-`~/.local/share/bash-completion/completions/diffuse`, prints the path, and tells
-you how to source it. Run the printed `source` command to enable completion in
-the current terminal.
+This writes the static script `diffuse.bash` to the first non-empty
+`BASH_COMPLETION_USER_DIR` entry's `completions` directory, otherwise to
+`$XDG_DATA_HOME/bash-completion/completions/diffuse.bash`, otherwise to
+`~/.local/share/bash-completion/completions/diffuse.bash`. It prints only the
+path to stdout and the `source` command to stderr. `make install` runs this
+target automatically. Run the printed `source` command to enable completion in
+the current terminal; new shells load it automatically through
+bash-completion. A stale unsuffixed `diffuse` file is removed.
 
 ### Staging and committing
 

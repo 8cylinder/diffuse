@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 import sys
 from dataclasses import dataclass, field
@@ -11,10 +10,10 @@ from pathlib import Path
 from typing import Any
 
 import click
-from click.shell_completion import get_completion_class
 
 from diffuse import __version__
 from diffuse.app import ALL_CONTEXT, DiffApp
+from diffuse.completions import install_bash_completion
 from diffuse.gitrepo import GitError, GitRepo, Target, TargetKind
 from diffuse.model import AskOptions, AskPanel
 
@@ -41,8 +40,6 @@ examples:
       ]
     }' file1 file2
 """
-
-COMPLETE_VAR = "_DIFFUSE_COMPLETE"
 
 
 @dataclass(slots=True)
@@ -184,46 +181,14 @@ class ContextParam(click.ParamType):
             self.fail(str(error), param, ctx)
 
 
-def _completion_path() -> Path:
-    return Path.home() / ".local/share/bash-completion/completions/diffuse"
-
-
-def _completion_script(command: click.Command) -> str:
-    completion_class = get_completion_class("bash")
-    if completion_class is None:
-        raise RuntimeError("bash completion is not available")
-    completion = completion_class(
-        cli=command,
-        ctx_args={},
-        prog_name="diffuse",
-        complete_var=COMPLETE_VAR,
-    )
-    return completion.source()
-
-
 def _write_completions(ctx: click.Context, param: click.Parameter | None, value: bool) -> None:
-    """Write the bash completion script and exit."""
+    """Write the static bash completion script and exit."""
     if not value or ctx.resilient_parsing:
         return
-
-    path = _completion_path()
     try:
-        script = _completion_script(ctx.command)
-    except (OSError, RuntimeError) as error:
-        click.echo(f"diffuse: {error}", err=True)
-        ctx.exit(1)
-        return
-
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(script, encoding="utf-8")
+        install_bash_completion(ctx.command, "diffuse", __version__)
     except OSError as error:
-        click.echo(f"diffuse: could not write {path}: {error}", err=True)
-        ctx.exit(1)
-        return
-
-    click.echo(f"wrote completion script to {path}")
-    click.echo(f"source it with: source {path}")
+        raise click.ClickException(str(error)) from error
     ctx.exit()
 
 
@@ -275,7 +240,7 @@ def _check_revs(revs: list[str]) -> None:
     default=True,
     help="detect renames (default) or disable rename detection",
 )
-@click.argument("revs", nargs=-1)
+@click.argument("revs", nargs=-1, type=click.Path())
 @click.pass_context
 def cli(
     ctx: click.Context,
@@ -440,7 +405,6 @@ def _invoke_click(args: list[str], paths: list[str] | None = None) -> int:
     result = cli.main(
         args=args,
         prog_name="diffuse",
-        complete_var=COMPLETE_VAR,
         standalone_mode=False,
         obj=paths,
     )
@@ -458,9 +422,6 @@ def _invoke_click_checked(args: list[str], paths: list[str] | None = None) -> in
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     main_args, paths = _split_paths(argv)
-
-    if COMPLETE_VAR in os.environ:
-        return _invoke_click(argv)
 
     if _wants_click(main_args):
         return _invoke_click(main_args)

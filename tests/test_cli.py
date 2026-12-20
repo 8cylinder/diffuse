@@ -431,21 +431,21 @@ def test_completions_writes_bash_script(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("BASH_COMPLETION_USER_DIR", str(tmp_path / "user"))
     monkeypatch.setattr("diffuse.cli.sys.stdout.isatty", lambda: False)
     monkeypatch.setattr("diffuse.cli.sys.stdin.isatty", lambda: False)
 
     assert main(["--completions"]) == 0
 
-    script = tmp_path / ".local/share/bash-completion/completions/diffuse"
+    script = tmp_path / "user" / "completions" / "diffuse.bash"
     assert script.is_file()
     body = script.read_text(encoding="utf-8")
-    assert "_diffuse_completion" in body
-    assert "complete -o nosort -F _diffuse_completion diffuse" in body
+    assert "_diffuse_complete" in body
+    assert "complete -o nosort -o bashdefault -o default -F _diffuse_complete diffuse" in body
 
-    out = capsys.readouterr().out
-    assert f"wrote completion script to {script}" in out
-    assert f"source it with: source {script}" in out
+    captured = capsys.readouterr()
+    assert captured.out == f"{script}\n"
+    assert f"source {script}" in captured.err
 
 
 def test_passthrough_when_not_tty(monkeypatch: pytest.MonkeyPatch) -> None:
