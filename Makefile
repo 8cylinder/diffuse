@@ -1,7 +1,10 @@
-.PHONY: sync install install-completions fmt lint type test check
+.PHONY: sync hooks install install-completions fmt lint type test secrets check
 
 sync:
 	uv sync
+
+hooks:  ## Install the git hook that blocks secrets
+	git config core.hooksPath .githooks
 
 fmt:
 	uv run ruff format .
@@ -14,6 +17,9 @@ type:
 
 test:
 	uv run pytest
+
+secrets:  ## Scan the repository history for secrets
+	gitleaks git --redact --no-banner
 
 check:
 	uv run ruff format --check .

@@ -11,7 +11,9 @@ Source: <https://github.com/8cylinder/diffuse>
 
 ## Install
 
-Requirements: Python 3.11+, [uv](https://docs.astral.sh/uv/), and git.
+Requirements: Python 3.11+, [uv](https://docs.astral.sh/uv/), git, and gitleaks
+8.19 or newer to commit
+([install instructions](https://github.com/gitleaks/gitleaks#installing)).
 
 From a checkout:
 
@@ -150,8 +152,18 @@ opens blank immediately.
 
 ```sh
 make sync    # uv sync
+make hooks   # install the git hook that blocks secrets
+make secrets # scan the repository history for secrets
 make check   # ruff format --check, ruff check, ty check, pytest
 ```
+
+`make hooks` sets `core.hooksPath` to `.githooks`; run it once per clone. The
+hook refuses commits when gitleaks is missing or older than 8.19. Commit with
+`git commit --no-verify` to bypass it. CI runs `make secrets`, so a bypassed
+secret is still caught before it reaches the default branch.
+
+`make secrets` scans the repository history with gitleaks and needs `gitleaks`
+on `PATH`.
 
 Tooling: [uv](https://docs.astral.sh/uv/), [click](https://click.palletsprojects.com/),
 [ruff](https://docs.astral.sh/ruff/), and [ty](https://github.com/astral-sh/ty).
